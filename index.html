@@ -411,6 +411,29 @@
                   <span id="hudCoopThreatBadge" class="text-amber-300">위협 Tier 1</span>
                 </div>
               </div>
+              <!-- Live 1P vs 2P Competitive Damage & Kill Rivalry Meter (Tap to toggle extra DPS/Boss detail!) -->
+              <div id="hudCoopDpsMeter" onclick="toggleCoopDpsDetail()" class="hidden pointer-events-auto cursor-pointer select-none bg-slate-950/86 border border-amber-400/55 rounded-xl px-2.5 py-1 shadow min-w-[172px] max-w-[228px] space-y-0.5" title="클릭하여 초당 DPS·보스딜 상세 보기 전환">
+                <div class="flex items-center justify-between text-[8.5px] font-black gap-1">
+                  <span class="text-amber-200">⚔️ 실시간 딜·킬 경쟁</span>
+                  <span id="hudCoopLeadBadge" class="text-emerald-300">⚡접전중</span>
+                </div>
+                <div class="w-full h-1.5 rounded-full overflow-hidden flex bg-slate-900 border border-white/15">
+                  <div id="hudCoopP1ShareBar" class="h-full bg-gradient-to-r from-amber-500 to-yellow-300 transition-all duration-150" style="width:50%"></div>
+                  <div id="hudCoopP2ShareBar" class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-150" style="width:50%"></div>
+                </div>
+                <div class="flex items-center justify-between text-[8.5px] font-bold text-amber-200 gap-1">
+                  <span id="hudCoopP1Name" class="truncate max-w-[78px]">👑1P 나</span>
+                  <span id="hudCoopP1Nums" class="font-mono font-black shrink-0">💥0 (50%) · 💀0킬</span>
+                </div>
+                <div class="flex items-center justify-between text-[8.5px] font-bold text-cyan-200 gap-1">
+                  <span id="hudCoopP2Name" class="truncate max-w-[78px]">2P 친구</span>
+                  <span id="hudCoopP2Nums" class="font-mono font-black shrink-0">💥0 (50%) · 💀0킬</span>
+                </div>
+                <div id="hudCoopExtraDetail" class="hidden pt-0.5 border-t border-slate-800 text-[8px] text-slate-300 space-y-0.5">
+                  <div id="hudCoopDpsLine" class="flex justify-between"><span>초당 DPS</span><span>1P 0 / 2P 0</span></div>
+                  <div id="hudCoopBossHitLine" class="flex justify-between"><span>보스딜·피격</span><span>보스 0% / 피격 0:0</span></div>
+                </div>
+              </div>
               <!-- 2 Horizontal Rows Below HP Bar: Row 1 = Actives (N/4), Row 2 = Passives (N/4) -->
               <div id="hudRunSkillsIcons" class="flex flex-col gap-0.5 bg-slate-950/65 border border-white/10 rounded-xl px-2 py-1 shadow"></div>
               <div id="hudNextSpecialHint" class="hidden"></div>
@@ -3473,8 +3496,11 @@
       Run.midBoss1Spawned = false; Run.bossSpawned = false;
       Run.bonusRescueSpawned = false; Run.skillModalOpen = false;
       Run.player.downed = false; Run.player.reviveProg = 0;
+      Run._dmgOwner = 'p1'; Run.coopMetrics = null;
       const coopHudCard = document.getElementById('hudCoopPartnerCard');
       if (coopHudCard) coopHudCard.classList.add('hidden');
+      const coopDpsCard = document.getElementById('hudCoopDpsMeter');
+      if (coopDpsCard) coopDpsCard.classList.add('hidden');
       resetMoveInputs();
       Run.runLv = 1; Run.runExp = 0; Run.runExpNext = 15;
       // Clean 0/4 Active & 0/4 Passive start so NO skill tree is ever forced — first 1~2 kills immediately unlock a free 3-Active choice!
@@ -3567,20 +3593,226 @@
       return { timeGold, timeGems, timeStones, timeHeroExp };
     }
 
+    function fmtCompactDmg(n) {
+      const v = Math.max(0, Math.round(n || 0));
+      if (v >= 100000000) return (v / 100000000).toFixed(2) + '억';
+      if (v >= 10000) return (v / 10000).toFixed(1) + '만';
+      if (v >= 1000) return (v / 1000).toFixed(1) + 'K';
+      return v.toLocaleString();
+    }
+
+    function createFreshCoopMetrics() {
+      return {
+        p1: { totalDmg: 0, bossDmg: 0, kills: 0, bossKills: 0, maxHit: 0, hitsTaken: 0, revives: 0, windowDmg: 0, dps: 0 },
+        p2: { totalDmg: 0, bossDmg: 0, kills: 0, bossKills: 0, maxHit: 0, hitsTaken: 0, revives: 0, windowDmg: 0, dps: 0 },
+        history: [{ t: 0, p1Dmg: 0, p2Dmg: 0, p1Kills: 0, p2Kills: 0 }],
+        sampleAccum: 0,
+        lastLeader: '',
+        leadToastCd: 0,
+        showExtra: false
+      };
+    }
+
+    function toggleCoopDpsDetail() {
+      if (!Run.coopMetrics) return;
+      Run.coopMetrics.showExtra = !Run.coopMetrics.showExtra;
+      const el = document.getElementById('hudCoopExtraDetail');
+      if (el) el.classList.toggle('hidden', !Run.coopMetrics.showExtra);
+    }
+
+    function buildCoopRivalryReportHTML(survivedSec, p1Info, p2Info, metrics) {
+      const m = metrics || createFreshCoopMetrics();
+      const p1 = m.p1, p2 = m.p2;
+      const totDmg = Math.max(1, p1.totalDmg + p2.totalDmg);
+      const totKills = Math.max(1, p1.kills + p2.kills);
+      const totBoss = Math.max(1, p1.bossDmg + p2.bossDmg);
+      const p1DmgPct = Math.round((p1.totalDmg / totDmg) * 100);
+      const p2DmgPct = 100 - p1DmgPct;
+      const p1KillPct = Math.round((p1.kills / totKills) * 100);
+      const p2KillPct = 100 - p1KillPct;
+      const p1BossPct = (p1.bossDmg + p2.bossDmg) > 0 ? Math.round((p1.bossDmg / totBoss) * 100) : 50;
+      const p2BossPct = 100 - p1BossPct;
+
+      const p1AvgDps = Math.round(p1.totalDmg / Math.max(1, survivedSec));
+      const p2AvgDps = Math.round(p2.totalDmg / Math.max(1, survivedSec));
+
+      // 5-Axis Normalized Skill Pentagon Scores (25..100 scale for crisp visual radar!)
+      const maxD = Math.max(1, p1.totalDmg, p2.totalDmg);
+      const maxK = Math.max(1, p1.kills, p2.kills);
+      const maxB = Math.max(1, p1.bossDmg, p2.bossDmg);
+      const dodgeScore = (hits) => Math.max(28, Math.min(100, Math.round(100 - (hits / Math.max(0.5, survivedSec / 30)) * 12)));
+      const coopScore  = (rev, dmgShare) => Math.min(100, Math.round(52 + rev * 22 + dmgShare * 0.32));
+
+      const axes1 = [
+        Math.max(25, Math.round((p1.totalDmg / maxD) * 100)),
+        Math.max(25, Math.round((p1.kills / maxK) * 100)),
+        (p1.bossDmg + p2.bossDmg) > 0 ? Math.max(25, Math.round((p1.bossDmg / maxB) * 100)) : 65,
+        dodgeScore(p1.hitsTaken),
+        coopScore(p1.revives, p1DmgPct)
+      ];
+      const axes2 = [
+        Math.max(25, Math.round((p2.totalDmg / maxD) * 100)),
+        Math.max(25, Math.round((p2.kills / maxK) * 100)),
+        (p1.bossDmg + p2.bossDmg) > 0 ? Math.max(25, Math.round((p2.bossDmg / maxB) * 100)) : 65,
+        dodgeScore(p2.hitsTaken),
+        coopScore(p2.revives, p2DmgPct)
+      ];
+
+      const score1 = Math.round(axes1[0] * 0.38 + axes1[1] * 0.24 + axes1[2] * 0.14 + axes1[3] * 0.14 + axes1[4] * 0.10);
+      const score2 = Math.round(axes2[0] * 0.38 + axes2[1] * 0.24 + axes2[2] * 0.14 + axes2[3] * 0.14 + axes2[4] * 0.10);
+      const gradeOf = (sc) => sc >= 92 ? 'SSS' : (sc >= 84 ? 'SS' : (sc >= 75 ? 'S' : (sc >= 65 ? 'A' : 'B')));
+      const p1Wins = score1 > score2 || (score1 === score2 && p1.totalDmg >= p2.totalDmg);
+      const diffPct = Math.abs(p1DmgPct - p2DmgPct);
+      const mvpName = p1Wins ? `${p1Info.icon}${p1Info.nick}` : `${p2Info.icon}${p2Info.nick}`;
+      const mvpBadgeCol = p1Wins ? 'from-amber-500/30 via-yellow-500/20 to-slate-900 border-amber-400 text-amber-200' : 'from-cyan-500/30 via-emerald-500/20 to-slate-900 border-cyan-400 text-cyan-200';
+      const rivalryComment = diffPct <= 6
+        ? `⚡ 딜 격차 단 ${diffPct}%! 숨 막히는 막상막하 라이벌 명승부!`
+        : (p1Wins
+            ? `🔥 1P [${p1Info.nick}]가 총 딜량 ${p1DmgPct}% · ${p1.kills}킬로 전장을 하드캐리했습니다!`
+            : `🔥 2P [${p2Info.nick}]가 총 딜량 ${p2DmgPct}% · ${p2.kills}킬로 MVP 왕관을 차지했습니다!`);
+
+      // Build SVG Chart 1: Time-Series Cumulative Damage Race Line Graph (210 x 118)
+      const hist = (m.history && m.history.length >= 2)
+        ? m.history
+        : [{ t: 0, p1Dmg: 0, p2Dmg: 0 }, { t: survivedSec, p1Dmg: p1.totalDmg, p2Dmg: p2.totalDmg }];
+      const wL = 212, hL = 116, padL = 22, padR = 10, padT = 14, padB = 18;
+      const plotW = wL - padL - padR, plotH = hL - padT - padB;
+      const peakY = Math.max(100, ...hist.map(pt => Math.max(pt.p1Dmg, pt.p2Dmg)));
+      const maxT = Math.max(1, hist[hist.length - 1].t || survivedSec);
+      const toLX = (t) => (padL + (t / maxT) * plotW).toFixed(1);
+      const toLY = (v) => (padT + plotH - (Math.min(peakY, v) / peakY) * plotH).toFixed(1);
+      const poly1 = hist.map(pt => `${toLX(pt.t)},${toLY(pt.p1Dmg)}`).join(' ');
+      const poly2 = hist.map(pt => `${toLX(pt.t)},${toLY(pt.p2Dmg)}`).join(' ');
+      const area1 = `${toLX(0)},${padT + plotH} ${poly1} ${toLX(maxT)},${padT + plotH}`;
+      const area2 = `${toLX(0)},${padT + plotH} ${poly2} ${toLX(maxT)},${padT + plotH}`;
+
+      // Build SVG Chart 2: 5-Axis Pentagon Skill Radar (150 x 118)
+      const cx = 75, cy = 62, rad = 40;
+      const axisLabels = ['화력', '학살', '보스딜', '회피컨', '협동'];
+      const ptAt = (idx, pctVal) => {
+        const a = -Math.PI / 2 + (idx * Math.PI * 2) / 5;
+        const r = rad * (pctVal / 100);
+        return `${(cx + Math.cos(a) * r).toFixed(1)},${(cy + Math.sin(a) * r).toFixed(1)}`;
+      };
+      const gridRings = [0.35, 0.68, 1.0].map(g =>
+        `<polygon points="${[0,1,2,3,4].map(i => ptAt(i, g * 100)).join(' ')}" fill="none" stroke="#334155" stroke-width="0.8"/>`
+      ).join('');
+      const spokes = [0,1,2,3,4].map(i => {
+        const a = -Math.PI / 2 + (i * Math.PI * 2) / 5;
+        const lx = (cx + Math.cos(a) * (rad + 12)).toFixed(1);
+        const ly = (cy + Math.sin(a) * (rad + 11) + 3).toFixed(1);
+        return `<line x1="${cx}" y1="${cy}" x2="${(cx + Math.cos(a) * rad).toFixed(1)}" y2="${(cy + Math.sin(a) * rad).toFixed(1)}" stroke="#334155" stroke-width="0.8"/>` +
+               `<text x="${lx}" y="${ly}" fill="#cbd5e1" font-size="8" font-weight="800" text-anchor="middle">${axisLabels[i]}</text>`;
+      }).join('');
+      const radar1 = [0,1,2,3,4].map(i => ptAt(i, axes1[i])).join(' ');
+      const radar2 = [0,1,2,3,4].map(i => ptAt(i, axes2[i])).join(' ');
+
+      const barRow = (label, v1Txt, v2Txt, pct1, pct2) => `
+        <div class="space-y-0.5">
+          <div class="flex items-center justify-between text-[10px] font-bold">
+            <span class="text-amber-300">${v1Txt} <span class="text-[9px] text-amber-200/80">(${pct1}%)</span></span>
+            <span class="text-slate-300 font-black">${label}</span>
+            <span class="text-cyan-300"><span class="text-[9px] text-cyan-200/80">(${pct2}%)</span> ${v2Txt}</span>
+          </div>
+          <div class="w-full h-2 rounded-full overflow-hidden flex bg-slate-900 border border-slate-800">
+            <div class="h-full bg-gradient-to-r from-amber-500 to-yellow-300" style="width:${pct1}%"></div>
+            <div class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400" style="width:${pct2}%"></div>
+          </div>
+        </div>
+      `;
+
+      return `
+        <div class="bg-gradient-to-r ${mvpBadgeCol} border rounded-2xl px-3 py-2 text-left space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-black">👑 오늘의 MVP: ${mvpName}</span>
+            <span class="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-slate-950/85 text-white">
+              1P ${score1}점(${gradeOf(score1)}) vs 2P ${score2}점(${gradeOf(score2)})
+            </span>
+          </div>
+          <div class="text-[10.5px] text-slate-100 font-bold">${rivalryComment}</div>
+        </div>
+
+        <!-- Dual SVG Skill Graphs: Time-Series Damage Race + 5-Axis Skill Pentagon -->
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-950 border border-slate-800 rounded-2xl p-2.5">
+          <div class="sm:col-span-7 flex flex-col items-center">
+            <div class="w-full flex items-center justify-between text-[9.5px] font-black px-1 mb-0.5">
+              <span class="text-slate-200">📈 시간대별 누적 딜량 경쟁</span>
+              <span><span class="text-amber-300">━ 1P</span> · <span class="text-cyan-300">━ 2P</span></span>
+            </div>
+            <svg viewBox="0 0 ${wL} ${hL}" class="w-full h-28 bg-slate-900/80 rounded-xl border border-slate-800/90">
+              <line x1="${padL}" y1="${padT}" x2="${wL - padR}" y2="${padT}" stroke="#1e293b" stroke-width="0.8"/>
+              <line x1="${padL}" y1="${padT + plotH * 0.5}" x2="${wL - padR}" y2="${padT + plotH * 0.5}" stroke="#1e293b" stroke-width="0.8"/>
+              <line x1="${padL}" y1="${padT + plotH}" x2="${wL - padR}" y2="${padT + plotH}" stroke="#334155" stroke-width="1"/>
+              <polygon points="${area1}" fill="rgba(251,191,36,0.16)"/>
+              <polygon points="${area2}" fill="rgba(34,211,238,0.16)"/>
+              <polyline points="${poly2}" fill="none" stroke="#22d3ee" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <polyline points="${poly1}" fill="none" stroke="#fbbf24" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <text x="${padL + 2}" y="${padT + 7}" fill="#94a3b8" font-size="7.5" font-weight="700">최고 ${fmtCompactDmg(peakY)}</text>
+              <text x="${padL}" y="${hL - 4}" fill="#94a3b8" font-size="7.5">00:00</text>
+              <text x="${wL - padR}" y="${hL - 4}" fill="#94a3b8" font-size="7.5" text-anchor="end">${fmtMMSS(survivedSec)}</text>
+            </svg>
+          </div>
+          <div class="sm:col-span-5 flex flex-col items-center">
+            <div class="text-[9.5px] font-black text-slate-200 mb-0.5">🕸️ 5각형 실력 레이더</div>
+            <svg viewBox="0 0 150 118" class="w-full h-28 bg-slate-900/80 rounded-xl border border-slate-800/90">
+              ${gridRings}
+              ${spokes}
+              <polygon points="${radar2}" fill="rgba(34,211,238,0.24)" stroke="#22d3ee" stroke-width="1.8"/>
+              <polygon points="${radar1}" fill="rgba(251,191,36,0.24)" stroke="#fbbf24" stroke-width="1.8"/>
+            </svg>
+          </div>
+        </div>
+
+        <!-- Head-to-Head Rivalry Bars: Damage, Kills, Boss Damage & Control -->
+        <div class="bg-slate-950 border border-slate-800 rounded-2xl p-2.5 space-y-1.5 text-left">
+          <div class="flex items-center justify-between text-[10.5px] font-black border-b border-slate-800 pb-1">
+            <span class="text-amber-300">${p1Info.icon} 1P ${p1Info.nick}</span>
+            <span class="text-slate-400 text-[9.5px]">VS 라이벌 기록 비교</span>
+            <span class="text-cyan-300">${p2Info.icon} 2P ${p2Info.nick}</span>
+          </div>
+          ${barRow('💥 준 총 딜량 (DPS)', `${fmtCompactDmg(p1.totalDmg)} (${fmtCompactDmg(p1AvgDps)}/s)`, `${fmtCompactDmg(p2.totalDmg)} (${fmtCompactDmg(p2AvgDps)}/s)`, p1DmgPct, p2DmgPct)}
+          ${barRow('💀 죽인 마릿수', `${p1.kills.toLocaleString()}마리`, `${p2.kills.toLocaleString()}마리`, p1KillPct, p2KillPct)}
+          ${barRow('☠️ 레이드 보스 딜', `${fmtCompactDmg(p1.bossDmg)}`, `${fmtCompactDmg(p2.bossDmg)}`, p1BossPct, p2BossPct)}
+          <div class="flex items-center justify-between text-[10px] pt-0.5 text-slate-300 font-bold">
+            <span>최고단발 <strong class="text-amber-300">${fmtCompactDmg(p1.maxHit)}</strong> · 피격 ${p1.hitsTaken}회 · 부활구조 ${p1.revives}회</span>
+            <span>피격 ${p2.hitsTaken}회 · 부활구조 ${p2.revives}회 · 최고단발 <strong class="text-cyan-300">${fmtCompactDmg(p2.maxHit)}</strong></span>
+          </div>
+        </div>
+      `;
+    }
+
     function finishCoopSurvivalRun(retreated = false) {
       const survivedSec = Math.max(1, Math.floor(Run.timeSec || 0));
       const tier = Run.coopTier || 1;
       const bossKills = Run.coopBossKills || 0;
       const st = getCombatStatsFast();
-      const partnerName = Run.coopPartner ? `${CLASSES[Run.coopPartner.cid].icon}${Run.coopPartner.nick}` : '전우';
+      const p1Info = { nick: state.nickname || '별빛검사', icon: CLASSES[state.classId].icon };
+      const p2Info = Run.coopPartner
+        ? { nick: Run.coopPartner.nick, icon: CLASSES[Run.coopPartner.cid].icon }
+        : { nick: '맹세의전우', icon: '🏹' };
+      const partnerName = `${p2Info.icon}${p2Info.nick}`;
+
+      // Push final timeline point before building the post-game skill graph!
+      if (Run.coopMetrics) {
+        Run.coopMetrics.history.push({
+          t: survivedSec,
+          p1Dmg: Run.coopMetrics.p1.totalDmg,
+          p2Dmg: Run.coopMetrics.p2.totalDmg,
+          p1Kills: Run.coopMetrics.p1.kills,
+          p2Kills: Run.coopMetrics.p2.kills
+        });
+      }
+      const finalMetrics = Run.coopMetrics || createFreshCoopMetrics();
 
       CoopNet.broadcastEnd(survivedSec, tier, bossKills);
       flushCombatProgressToSave();
       Run.active = false; Run.paused = false; Run.isCoopSurvival = false; Run.skillModalOpen = false; Run.joystick.active = false;
-      Run.levelUpQueue = []; Run.allies = []; Run.coopPartner = null; Run.player.downed = false;
+      Run.levelUpQueue = []; Run.allies = []; Run.coopPartner = null; Run.player.downed = false; Run._dmgOwner = 'p1';
       document.getElementById('awakeningModal').classList.add('hidden');
       const coopHudCard = document.getElementById('hudCoopPartnerCard');
       if (coopHudCard) coopHudCard.classList.add('hidden');
+      const coopDpsCard = document.getElementById('hudCoopDpsMeter');
+      if (coopDpsCard) coopDpsCard.classList.add('hidden');
 
       const rw = computeCoopSurvivalRewards(survivedSec, tier, bossKills, st.goldMult || 1);
       const prevBest = state.bestCoopSurvivalSec || 0;
@@ -3616,31 +3848,30 @@
       requestAnimationFrame(resizeCanvas);
       updateExpRibbonLabel();
 
+      const rivalryHTML = buildCoopRivalryReportHTML(survivedSec, p1Info, p2Info, finalMetrics);
       const body = document.getElementById('stageResultBody');
-      body.className = 'bg-slate-900 border-2 border-cyan-400 rounded-3xl max-w-md w-full p-5 shadow-2xl text-center space-y-3';
+      body.className = 'bg-slate-900 border-2 border-cyan-400 rounded-3xl max-w-xl w-full p-3.5 sm:p-4 shadow-2xl text-center space-y-2 max-h-[92vh] overflow-y-auto';
       body.innerHTML = `
-        <div class="text-3xl">${isNewRecord ? '🏆' : '👥'}</div>
-        <h3 class="text-lg font-black text-cyan-300">
-          2인 협동 무한생존 · ${fmtMMSS(survivedSec)} 달성!
-        </h3>
-        <p class="text-xs text-slate-300">
-          [${CLASSES[state.classId].icon}${state.nickname}] & [${partnerName}] · 도달 위협 <strong class="text-amber-300">Tier ${tier}</strong> · 레이드 보스 <strong class="text-rose-300">${bossKills}기</strong> 토벌!
+        <div class="flex items-center justify-center gap-2">
+          <span class="text-2xl">${isNewRecord ? '🏆' : '⚔️'}</span>
+          <h3 class="text-base sm:text-lg font-black text-cyan-300">
+            2인 협동 무한생존 · ${fmtMMSS(survivedSec)} 결과 & 실력 분석
+          </h3>
+        </div>
+        <p class="text-[11px] text-slate-300">
+          [${p1Info.icon}${p1Info.nick}] & [${partnerName}] · 도달 위협 <strong class="text-amber-300">Tier ${tier}</strong> · 레이드 보스 <strong class="text-rose-300">${bossKills}기</strong> 토벌!
         </p>
-        ${isNewRecord ? `<div class="text-xs font-black text-emerald-300 bg-emerald-950/75 border border-emerald-400/50 rounded-xl py-1.5 px-3">🎉 최고 생존 신기록 경신! (${fmtMMSS(prevBest)} ➔ ${fmtMMSS(survivedSec)}) 신기록 루비 ♦️+${recordBonusGems.toLocaleString()} 추가 획득!</div>` : ''}
-        <div class="text-xs font-bold text-amber-200 bg-slate-950 border border-amber-400/40 rounded-xl py-1.5 px-3">
-          🌟 영구 영웅 Lv.${state.heroLv} (영구 EXP +${Math.round(Run.earnedHeroExp).toLocaleString()})${lvDiff > 0 ? ` · <span class="text-emerald-300">레벨업 SP +${lvDiff * 2}P!</span>` : ''}
+        ${isNewRecord ? `<div class="text-[11px] font-black text-emerald-300 bg-emerald-950/75 border border-emerald-400/50 rounded-xl py-1 px-3">🎉 최고 생존 신기록 경신! (${fmtMMSS(prevBest)} ➔ ${fmtMMSS(survivedSec)}) 신기록 루비 ♦️+${recordBonusGems.toLocaleString()} 추가!</div>` : ''}
+        ${rivalryHTML}
+        <div class="bg-slate-950 rounded-2xl p-2.5 border border-slate-800 grid grid-cols-4 gap-1.5 text-xs">
+          <div><div class="text-slate-400 text-[9.5px]">생존 골드</div><div class="font-black text-amber-300">🪙+${totalGold.toLocaleString()}</div></div>
+          <div><div class="text-slate-400 text-[9.5px]">생존 루비</div><div class="font-black text-rose-300">♦️+${totalGems.toLocaleString()}</div></div>
+          <div><div class="text-slate-400 text-[9.5px]">강화석</div><div class="font-black text-sky-300">💎+${totalStones}</div></div>
+          <div><div class="text-slate-400 text-[9.5px]">영구 Lv.${state.heroLv}</div><div class="font-black text-emerald-300">EXP+${Math.round(Run.earnedHeroExp).toLocaleString()}</div></div>
         </div>
-        <div class="bg-slate-950 rounded-2xl p-3 border border-slate-800 grid grid-cols-3 gap-2 text-xs">
-          <div><div class="text-slate-400 text-[10px]">생존 보상 골드</div><div class="font-black text-amber-300">🪙 +${totalGold.toLocaleString()}</div></div>
-          <div><div class="text-slate-400 text-[10px]">생존 보상 루비</div><div class="font-black text-rose-300">♦️ +${totalGems.toLocaleString()}</div></div>
-          <div><div class="text-slate-400 text-[10px]">획득 강화석</div><div class="font-black text-sky-300">💎 +${totalStones}</div></div>
-        </div>
-        <div class="text-[10.5px] text-cyan-200">
-          💡 무구 합성·강화와 영구 스탯을 올릴수록 다음 협동전에서 더 높은 위협 Tier까지 버텨 보상이 급증합니다!
-        </div>
-        <div class="grid grid-cols-2 gap-2 pt-1">
-          <button onclick="document.getElementById('stageResultModal').classList.add('hidden'); switchBottomTab('gacha');" class="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-200 font-black text-xs">🌌 무구 뽑기/강화</button>
-          <button onclick="document.getElementById('stageResultModal').classList.add('hidden'); startCoopSurvivalRun();" class="py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 font-black text-xs">👥 2인 협동 재출정!</button>
+        <div class="grid grid-cols-2 gap-2 pt-0.5">
+          <button onclick="document.getElementById('stageResultModal').classList.add('hidden'); switchBottomTab('gacha');" class="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-200 font-black text-xs">🌌 무구 뽑기/스펙업</button>
+          <button onclick="document.getElementById('stageResultModal').classList.add('hidden'); startCoopSurvivalRun();" class="py-2 rounded-xl bg-gradient-to-r from-amber-400 via-cyan-400 to-emerald-400 text-slate-950 font-black text-xs">🔥 라이벌 재대결 출정!</button>
         </div>
       `;
       document.getElementById('stageResultModal').classList.remove('hidden');
@@ -4493,7 +4724,19 @@
       const dmg = Math.max(1, Math.round(baseRawDmg * skillAmp * bossMult * vulnMult * execMult * sealWardMult * (isCrit ? st.critDmg / 100 : 1) * (0.94 + Math.random() * 0.12)));
 
       const ang = impactAng !== null ? impactAng : Math.atan2(mob.wy - p.wy, mob.wx - p.wx);
+      const actualDealt = Math.max(1, Math.min(Math.max(1, mob.hp), dmg));
       mob.hp -= dmg;
+      if (Run.isCoopSurvival && Run.coopMetrics && !mob.isQuestObj) {
+        const own = (Run._dmgOwner === 'p2') ? 'p2' : 'p1';
+        if (own === 'p1' || !(Run.coopPartner && Run.coopPartner.isRemote)) {
+          const bk = Run.coopMetrics[own];
+          bk.totalDmg += actualDealt;
+          bk.windowDmg += actualDealt;
+          if (dmg > bk.maxHit) bk.maxHit = dmg;
+          if (mob.isBoss || mob.isMidBoss) bk.bossDmg += actualDealt;
+        }
+        mob._lastHitOwner = own;
+      }
       mob.hpTrailHold = Math.max(mob.hpTrailHold || 0, 0.13);
       mob.hitFlash = isCrit || isHeavyFinisher ? 0.085 : 0.065;
       mob.hitSquash = isCrit || isHeavyFinisher ? 0.42 : 0.28;
@@ -4653,6 +4896,13 @@
       burst3DDebris(mob.wx, mob.wy, 20, killCol, mob.isMidBoss ? 8 : (mob.isElite ? 5 : 3), 170, mob.isElite ? 4.6 : 3.6);
 
       Run.kills += 1;
+      if (Run.isCoopSurvival && Run.coopMetrics && !mob.isQuestObj) {
+        const kOwn = (mob._lastHitOwner === 'p2') ? 'p2' : 'p1';
+        if (kOwn === 'p1' || !(Run.coopPartner && Run.coopPartner.isRemote)) {
+          Run.coopMetrics[kOwn].kills += 1;
+          if (mob.isBoss || mob.isMidBoss) Run.coopMetrics[kOwn].bossKills += 1;
+        }
+      }
       const stg = STAGES[Run.stageId];
       const st = getCombatStatsFast();
       const p = Run.player;
@@ -4918,6 +5168,9 @@
 
       dmg += directBleedHp;
       p.hp -= dmg;
+      if (Run.isCoopSurvival && Run.coopMetrics) {
+        Run.coopMetrics.p1.hitsTaken += 1;
+      }
       p.invuln = isDirectContact ? 0.34 : 0.28;
       Run.shake = isArmorPiercingBlast ? 11 : (isDirectContact ? 8.5 : 7);
       if (isDirectContact) { Run.screenFlash = Math.max(Run.screenFlash, 0.22); Run.screenFlashCol = '#f43f5e'; }
@@ -6636,6 +6889,7 @@
         sw.wx += Math.cos(sw.ang) * sw.spd * dt;
         sw.wy += Math.sin(sw.ang) * sw.spd * dt;
 
+        Run._dmgOwner = sw.owner || 'p1';
         for (let j = 0; j < Run.mobs.length; j++) {
           const m = Run.mobs[j];
           if (!m || m._dead || sw.hitIds.has(m.id)) continue;
@@ -6657,6 +6911,7 @@
         }
         if (sw.life <= 0) Run.spiritSwords.splice(i, 1);
       }
+      Run._dmgOwner = 'p1';
 
       for (let i = Run.meteors.length - 1; i >= 0; i--) {
         const mt = Run.meteors[i];
@@ -6810,6 +7065,7 @@
         }
         ck.wx += ck.vx * dt; ck.wy += ck.vy * dt;
 
+        Run._dmgOwner = ck.owner || 'p1';
         const hitR = ck.boomerang ? (ck.evo ? 28 : 22) : (ck.evo ? 19 : 14);
         for (let j = 0; j < Run.mobs.length; j++) {
           const m = Run.mobs[j];
@@ -6818,7 +7074,8 @@
             if ((ck.hitTimer[m.id] || 0) > ck.age) continue;
             if (Math.hypot(m.wx - ck.wx, m.wy - ck.wy) <= m.r + hitR) {
               ck.hitTimer[m.id] = ck.age + 0.22;
-              hitMobWithEffects(m, st.atk * (ck.evo ? 1.38 : (0.86 + ck.lv * 0.18)), false, true, Math.atan2(ck.vy, ck.vx), 60, true);
+              const ckDmg = ck.dmg || (st.atk * (ck.evo ? 1.38 : (0.86 + (ck.lv || 1) * 0.18)));
+              hitMobWithEffects(m, ckDmg, false, true, Math.atan2(ck.vy, ck.vx), 60, true);
             }
           } else {
             if (m.id === ck.lastId) continue;
@@ -6839,6 +7096,7 @@
         }
         if (ck.bounces <= 0 || ck.life <= 0) Run.chakrams.splice(i, 1);
       }
+      Run._dmgOwner = 'p1';
 
       for (let i = Run.beams.length - 1; i >= 0; i--) {
         const bm = Run.beams[i];
@@ -6898,6 +7156,7 @@
 
       for (let i = Run.crescents.length - 1; i >= 0; i--) {
         const cr = Run.crescents[i];
+        Run._dmgOwner = cr.owner || 'p1';
         cr.life -= dt; cr.age = (cr.age || 0) + dt;
         cr.wx += cr.vx * dt; cr.wy += cr.vy * dt;
         for (let j = 0; j < Run.mobs.length; j++) {
@@ -6921,9 +7180,11 @@
         }
         if (cr.life <= 0) Run.crescents.splice(i, 1);
       }
+      Run._dmgOwner = 'p1';
 
       for (let i = Run.projs.length - 1; i >= 0; i--) {
         const pr = Run.projs[i];
+        Run._dmgOwner = pr.owner || 'p1';
         pr.life -= dt; pr.wx += pr.vx * dt; pr.wy += pr.vy * dt;
         let remove = pr.life <= 0;
 
@@ -6960,6 +7221,7 @@
         }
         if (remove) Run.projs.splice(i, 1);
       }
+      Run._dmgOwner = 'p1';
 
       // Enemy Bullets & Thumb-Stick Dodgeable 3D Warhead Missiles (118~128 px/s, stops curving near player so sidesteps ALWAYS dodge cleanly!)
       for (let i = Run.enemyBullets.length - 1; i >= 0; i--) {
@@ -7462,6 +7724,39 @@
           document.getElementById('hudCoopPartnerHpBar').style.width = Math.max(0, Math.min(100, (cp.hp / Math.max(1, cp.maxHp)) * 100)) + '%';
           document.getElementById('hudCoopPartnerHpText').textContent = cp.downed ? '💫부활 대기중!' : `HP ${Math.ceil(cp.hp)}/${cp.maxHp}`;
           document.getElementById('hudCoopThreatBadge').textContent = `위협 Tier ${curTier}`;
+        }
+        const dpsBox = document.getElementById('hudCoopDpsMeter');
+        if (cp && dpsBox && Run.coopMetrics) {
+          dpsBox.classList.remove('hidden');
+          const m1 = Run.coopMetrics.p1, m2 = Run.coopMetrics.p2;
+          const totD = m1.totalDmg + m2.totalDmg;
+          const p1Pct = totD > 0 ? Math.round((m1.totalDmg / totD) * 100) : 50;
+          const p2Pct = 100 - p1Pct;
+          const p1Lead = m1.totalDmg >= m2.totalDmg;
+          const gap = Math.abs(p1Pct - p2Pct);
+          document.getElementById('hudCoopP1ShareBar').style.width = p1Pct + '%';
+          document.getElementById('hudCoopP2ShareBar').style.width = p2Pct + '%';
+          const leadEl = document.getElementById('hudCoopLeadBadge');
+          if (totD < 500 || gap <= 3) {
+            leadEl.textContent = '⚡초접전!';
+            leadEl.className = 'text-emerald-300';
+          } else if (p1Lead) {
+            leadEl.textContent = `👑1P 우세 +${gap}%`;
+            leadEl.className = 'text-amber-300';
+          } else {
+            leadEl.textContent = `👑2P 우세 +${gap}%`;
+            leadEl.className = 'text-cyan-300';
+          }
+          document.getElementById('hudCoopP1Name').textContent = `${p1Lead && totD >= 500 ? '👑' : ''}1P ${state.nickname}`;
+          document.getElementById('hudCoopP2Name').textContent = `${!p1Lead && totD >= 500 ? '👑' : ''}2P ${cp.nick}`;
+          document.getElementById('hudCoopP1Nums').textContent = `💥${fmtCompactDmg(m1.totalDmg)}(${p1Pct}%) · 💀${m1.kills}킬`;
+          document.getElementById('hudCoopP2Nums').textContent = `💥${fmtCompactDmg(m2.totalDmg)}(${p2Pct}%) · 💀${m2.kills}킬`;
+          if (Run.coopMetrics.showExtra) {
+            const totB = Math.max(1, m1.bossDmg + m2.bossDmg);
+            const b1Pct = (m1.bossDmg + m2.bossDmg) > 0 ? Math.round((m1.bossDmg / totB) * 100) : 50;
+            document.getElementById('hudCoopDpsLine').innerHTML = `<span>초당 DPS</span><span>1P <strong class="text-amber-300">${fmtCompactDmg(m1.dps)}</strong> / 2P <strong class="text-cyan-300">${fmtCompactDmg(m2.dps)}</strong></span>`;
+            document.getElementById('hudCoopBossHitLine').innerHTML = `<span>보스딜·피격</span><span>보스 ${b1Pct}:${100 - b1Pct}% · 피격 ${m1.hitsTaken}:${m2.hitsTaken}</span>`;
+          }
         }
       } else {
         const pct = Math.min(100, (Run.timeSec / stg.durationSec) * 100);
@@ -12634,9 +12929,23 @@
             if (typeof pkt.hp === 'number') cp.hp = pkt.hp;
             if (typeof pkt.maxHp === 'number') cp.maxHp = pkt.maxHp;
             cp.downed = !!pkt.downed;
+            if (pkt.myStats && Run.coopMetrics) {
+              const p2m = Run.coopMetrics.p2;
+              p2m.totalDmg  = Math.max(p2m.totalDmg, pkt.myStats.totalDmg || 0);
+              p2m.bossDmg   = Math.max(p2m.bossDmg, pkt.myStats.bossDmg || 0);
+              p2m.kills     = Math.max(p2m.kills, pkt.myStats.kills || 0);
+              p2m.bossKills = Math.max(p2m.bossKills, pkt.myStats.bossKills || 0);
+              p2m.maxHit    = Math.max(p2m.maxHit, pkt.myStats.maxHit || 0);
+              p2m.hitsTaken = Math.max(p2m.hitsTaken, pkt.myStats.hitsTaken || 0);
+              p2m.revives   = Math.max(p2m.revives, pkt.myStats.revives || 0);
+              p2m.dps       = pkt.myStats.dps || p2m.dps;
+            }
           }
         } else if (pkt.type === 'end_run') {
           if (Run.active && Run.isCoopSurvival) {
+            if (pkt.myStats && Run.coopMetrics) {
+              Object.assign(Run.coopMetrics.p2, pkt.myStats);
+            }
             Run.timeSec = Math.max(Run.timeSec, pkt.sec || Run.timeSec);
             finishCoopSurvivalRun(false);
           }
@@ -12648,7 +12957,10 @@
       },
 
       broadcastEnd(sec, tier, bossKills) {
-        if (this.connected) this.sendPacket({ type: 'end_run', sec, tier, bossKills });
+        if (this.connected) {
+          const myStats = Run.coopMetrics ? Run.coopMetrics.p1 : null;
+          this.sendPacket({ type: 'end_run', sec, tier, bossKills, myStats });
+        }
       }
     };
 
@@ -12904,6 +13216,8 @@
       Run.coopNextBossAt = 45;
       Run.coopNextMonumentAt = 22;
       Run.coopBossKills = 0;
+      Run.coopMetrics = createFreshCoopMetrics();
+      Run._dmgOwner = 'p1';
 
       // Remove fixed solo stage quest structures; 2P Co-Op spawns dynamic cooperative beacons & raid bosses!
       Run.mobs = Run.mobs.filter(m => !m.isQuestObj);
@@ -12948,6 +13262,8 @@
 
       const cpCard = document.getElementById('hudCoopPartnerCard');
       if (cpCard) cpCard.classList.remove('hidden');
+      const dpsCard = document.getElementById('hudCoopDpsMeter');
+      if (dpsCard) dpsCard.classList.remove('hidden');
       syncLiveSkillModeUI();
       saveState();
       showToast(`👥 2인 협동 무한생존 시작! [${CLASSES[fCid].icon}${fNick}]와 함께 최대한 오래 생존하세요! (스킬 선택 중 무정지 진행!)`, 'gold');
@@ -12979,11 +13295,13 @@
       spawnSkyPillar(cp.wx, cp.wy, 46, 250, CLASSES[cp.cid].aura, 0.52);
       spawnShockwave(cp.wx, cp.wy, 240, '#67e8f9', 0.48, 'mandala');
       spawnArcadePopup(cp.wx, cp.wy - 32, `🌟2P [${CLASSES[cp.cid].ultName}]!`, '#fde047', true, 54);
+      Run._dmgOwner = 'p2';
       [...Run.mobs].forEach(m => {
         if (!m._dead && Math.hypot(m.wx - cp.wx, m.wy - cp.wy) <= 255) {
           hitMobWithEffects(m, fAtk * 4.8, true, true, Math.atan2(m.wy - cp.wy, m.wx - cp.wx), 150);
         }
       });
+      Run._dmgOwner = 'p1';
     }
 
     function damageCoopPartner(rawAtk, isArmorPiercingBlast = false, isDirectContact = false, pushAng = null) {
@@ -13009,6 +13327,7 @@
       if (dmg <= 0) { cp.invuln = 0.22; return; }
       cp.hp -= dmg;
       cp.invuln = 0.34;
+      if (Run.coopMetrics) Run.coopMetrics.p2.hitsTaken += 1;
       if (isDirectContact && pushAng !== null) {
         cp.wx = Math.max(-ARENA_HALF_SIZE, Math.min(ARENA_HALF_SIZE, cp.wx + Math.cos(pushAng) * 14));
         cp.wy = Math.max(-ARENA_HALF_SIZE, Math.min(ARENA_HALF_SIZE, cp.wy + Math.sin(pushAng) * 14));
@@ -13031,6 +13350,44 @@
     }
 
     function updateCoopSurvivalDirector(dt, tSec, st) {
+      if (Run.coopMetrics) {
+        const cm = Run.coopMetrics;
+        if (cm.leadToastCd > 0) cm.leadToastCd = Math.max(0, cm.leadToastCd - dt);
+        cm.sampleAccum = (cm.sampleAccum || 0) + dt;
+        if (cm.sampleAccum >= 3.0) {
+          const winDt = cm.sampleAccum;
+          cm.sampleAccum = 0;
+          cm.p1.dps = Math.round(cm.p1.windowDmg / winDt);
+          cm.p1.windowDmg = 0;
+          if (!(Run.coopPartner && Run.coopPartner.isRemote)) {
+            cm.p2.dps = Math.round(cm.p2.windowDmg / winDt);
+            cm.p2.windowDmg = 0;
+          }
+          cm.history.push({
+            t: Math.round(Run.timeSec),
+            p1Dmg: cm.p1.totalDmg,
+            p2Dmg: cm.p2.totalDmg,
+            p1Kills: cm.p1.kills,
+            p2Kills: cm.p2.kills
+          });
+          // Keep chart series crisp even on 15+ minute survival runs!
+          if (cm.history.length > 48) {
+            cm.history = cm.history.filter((_, idx) => idx === 0 || idx === cm.history.length - 1 || idx % 2 === 0);
+          }
+          // Competitive Lead-Change Reversal Hype Toast!
+          const totD = cm.p1.totalDmg + cm.p2.totalDmg;
+          if (totD >= 2200 && Math.abs(cm.p1.totalDmg - cm.p2.totalDmg) / totD >= 0.03) {
+            const curLead = cm.p1.totalDmg >= cm.p2.totalDmg ? 'p1' : 'p2';
+            if (cm.lastLeader && cm.lastLeader !== curLead && cm.leadToastCd <= 0) {
+              cm.leadToastCd = 7.0;
+              const lName = curLead === 'p1' ? `1P [${state.nickname}]` : `2P [${Run.coopPartner?.nick || '친구'}]`;
+              const lPct = Math.round((cm[curLead].totalDmg / totD) * 100);
+              showToast(`🔥 [딜량 1위 역전!] ${lName} 선두 탈환! (누적 딜 비중 ${lPct}%)`, 'gold');
+            }
+            cm.lastLeader = curLead;
+          }
+        }
+      }
       const newTier = 1 + Math.floor(Run.timeSec / 20);
       if (newTier > (Run.coopTier || 1)) {
         Run.coopTier = newTier;
@@ -13072,6 +13429,7 @@
           p.reviveProg = Math.min(1, (p.reviveProg || 0) + dt / 2.2);
           if (p.reviveProg >= 1) {
             p.downed = false; p.reviveProg = 0;
+            if (Run.coopMetrics) Run.coopMetrics.p2.revives += 1;
             p.hp = Math.round(st.maxHp * 0.55);
             p.shield = Math.round(st.maxHp * 0.20);
             p.invuln = 2.2;
@@ -13088,6 +13446,7 @@
           cp.reviveProg = Math.min(1, (cp.reviveProg || 0) + dt / 2.2);
           if (cp.reviveProg >= 1) {
             cp.downed = false; cp.reviveProg = 0;
+            if (Run.coopMetrics) Run.coopMetrics.p1.revives += 1;
             cp.hp = Math.round(cp.maxHp * 0.55);
             cp.shield = Math.round(cp.maxHp * 0.20);
             cp.invuln = 2.2;
@@ -13114,7 +13473,8 @@
             swing: p.swingAnim > 0.12,
             hp: Math.ceil(p.hp), maxHp: st.maxHp,
             downed: !!p.downed,
-            cid: state.classId, nick: state.nickname, runLv: Run.runLv
+            cid: state.classId, nick: state.nickname, runLv: Run.runLv,
+            myStats: Run.coopMetrics ? Run.coopMetrics.p1 : null
           });
         }
       }
@@ -13244,17 +13604,19 @@
 
         if (cp.cid === 'knight') {
           Run.slashArcs.push({ wx: cp.wx + Math.cos(aimA) * 15, wy: cp.wy + Math.sin(aimA) * 15, ang: aimA, r: 60, col: '#22d3ee', dir: cp.swingDir, finisher: true, life: 0.22, maxLife: 0.22 });
+          Run._dmgOwner = 'p2';
           [...Run.mobs].forEach(m => {
             if (!m._dead && Math.hypot(m.wx - cp.wx, m.wy - cp.wy) <= 88 + m.r) {
               hitMobWithEffects(m, fAtk * 1.05, false, true, aimA, 75);
             }
           });
+          Run._dmgOwner = 'p1';
         } else if (cp.cid === 'assassin') {
           Run.slashArcs.push({ wx: cp.wx + Math.cos(aimA) * 12, wy: cp.wy + Math.sin(aimA) * 12, ang: aimA, r: 48, col: '#fb7185', dir: cp.swingDir, finisher: false, life: 0.18, maxLife: 0.18 });
           for (let s = -1; s <= 1; s++) {
             const a = aimA + s * 0.13;
             Run.projs.push({
-              wx: cp.wx, wy: cp.wy, vx: Math.cos(a) * 520, vy: Math.sin(a) * 520, ang: a,
+              owner: 'p2', wx: cp.wx, wy: cp.wy, vx: Math.cos(a) * 520, vy: Math.sin(a) * 520, ang: a,
               dmg: fAtk * 0.56, pierce: 2, aoe: 0, distBonus: false, kind: 'dagger',
               kbForce: 46, finisher: false, forceCrit: s === 0, col: '#fb7185', hitIds: new Set(), life: 0.56
             });
@@ -13263,14 +13625,14 @@
           for (let s = -1; s <= 1; s++) {
             const a = aimA + s * 0.14;
             Run.projs.push({
-              wx: cp.wx, wy: cp.wy, startX: cp.wx, startY: cp.wy, vx: Math.cos(a) * 495, vy: Math.sin(a) * 495, ang: a,
+              owner: 'p2', wx: cp.wx, wy: cp.wy, startX: cp.wx, startY: cp.wy, vx: Math.cos(a) * 495, vy: Math.sin(a) * 495, ang: a,
               dmg: fAtk * (s === 0 ? 0.85 : 0.42), pierce: 2, aoe: s === 0 ? 38 : 0,
               distBonus: true, kind: 'arrow', kbForce: 32, finisher: s === 0, col: s === 0 ? '#67e8f9' : '#4ade80', hitIds: new Set(), life: 0.62
             });
           }
         } else {
           Run.projs.push({
-            wx: cp.wx, wy: cp.wy, vx: Math.cos(aimA) * 390, vy: Math.sin(aimA) * 390, ang: aimA,
+            owner: 'p2', wx: cp.wx, wy: cp.wy, vx: Math.cos(aimA) * 390, vy: Math.sin(aimA) * 390, ang: aimA,
             dmg: fAtk * 1.15, pierce: 1, aoe: 66, pullOnHit: true, distBonus: false, kind: 'orb',
             kbForce: 38, finisher: true, col: '#e879f9', hitIds: new Set(), life: 0.65
           });
@@ -13289,7 +13651,7 @@
           for (let w = 0; w < waveCnt; w++) {
             const a = aimA + (w - (waveCnt - 1) / 2) * 0.26;
             Run.crescents.push({
-              wx: cp.wx, wy: cp.wy, vx: Math.cos(a) * 435, vy: Math.sin(a) * 435, ang: a,
+              owner: 'p2', wx: cp.wx, wy: cp.wy, vx: Math.cos(a) * 435, vy: Math.sin(a) * 435, ang: a,
               r: 56, dmg: fAtk * 1.55, pierce: 99, multiHit: false, hitTimer: {}, age: 0,
               col: '#22d3ee', hitIds: new Set(), life: 0.72, evo: Run.runLv >= 6, isSkill: true
             });
@@ -13298,8 +13660,8 @@
           for (let w = 0; w < waveCnt + 1; w++) {
             const a = aimA + (w * Math.PI * 2) / (waveCnt + 1);
             Run.chakrams.push({
-              wx: cp.wx, wy: cp.wy, vx: Math.cos(a) * 340, vy: Math.sin(a) * 340,
-              dmg: fAtk * 1.25, boomerang: true, returnToHero: false, col: '#fb7185',
+              owner: 'p2', wx: cp.wx, wy: cp.wy, vx: Math.cos(a) * 340, vy: Math.sin(a) * 340,
+              dmg: fAtk * 1.25, lv: Math.min(6, Run.runLv), boomerang: true, returnToHero: false, col: '#fb7185',
               evo: Run.runLv >= 6, trail: [], hitTimer: {}, age: 0, life: 1.25
             });
           }
@@ -13307,19 +13669,21 @@
           for (let k = 0; k < waveCnt + 2; k++) {
             const a = aimA + (k - (waveCnt + 1) / 2) * 0.24;
             Run.spiritSwords.push({
-              wx: cp.wx, wy: cp.wy, ang: a, spd: 505, dmg: fAtk * 1.22, style: 'starArrow',
+              owner: 'p2', wx: cp.wx, wy: cp.wy, ang: a, spd: 505, dmg: fAtk * 1.22, style: 'starArrow',
               col: k % 2 === 0 ? '#22d3ee' : '#4ade80', prioritizeBoss: true, aoeOnHit: 46, hitIds: new Set(), trail: [], life: 1.1
             });
           }
         } else {
           spawnFractalLightning(cp.wx, cp.wy, target.wx, target.wy, '#c084fc', 3.8, true);
           spawnShockwave(target.wx, target.wy, 98, '#e879f9', 0.36, 'mandala');
+          Run._dmgOwner = 'p2';
           [...Run.mobs].forEach(m => {
             if (!m._dead && Math.hypot(m.wx - target.wx, m.wy - target.wy) <= 98 + m.r) {
               m.shockTimer = 2.5;
               hitMobWithEffects(m, fAtk * 1.75, true, true, aimA, 88);
             }
           });
+          Run._dmgOwner = 'p1';
         }
       }
 
