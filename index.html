@@ -3821,6 +3821,7 @@
       CoopNet.broadcastEnd(survivedSec, tier, bossKills);
       flushCombatProgressToSave();
       Run.active = false; Run.paused = false; Run.isCoopSurvival = false; Run.skillModalOpen = false; Run.joystick.active = false;
+      Run.shake = 0; Run.camKickX = 0; Run.camKickY = 0; Run.fovPunch = 0;
       Run.levelUpQueue = []; Run.allies = []; Run.coopPartner = null; Run.player.downed = false; Run._dmgOwner = 'p1';
       document.getElementById('awakeningModal').classList.add('hidden');
       const coopHudCard = document.getElementById('hudCoopPartnerCard');
@@ -3900,6 +3901,7 @@
       }
       flushCombatProgressToSave();
       Run.active = false; Run.paused = false; Run.skillModalOpen = false; Run.joystick.active = false;
+      Run.shake = 0; Run.camKickX = 0; Run.camKickY = 0; Run.fovPunch = 0;
       Run.levelUpQueue = []; Run.allies = [];
       document.getElementById('awakeningModal').classList.add('hidden');
 
@@ -10679,15 +10681,17 @@
         ud.legL.rotation.x = runWave * 0.62;
         ud.legR.rotation.x = -runWave * 0.62;
 
-        const bob = isMoving ? Math.abs(runWave) * 1.65 : Math.sin(tSec * 2.8) * 0.55;
+        const bob = !Run.active ? 0 : (isMoving ? Math.abs(runWave) * 1.65 : Math.sin(tSec * 2.2) * 0.28);
         ud.upper.position.y = 18.5 + bob;
         ud.upper.rotation.x = isMoving ? 0.11 : 0.0;
 
         if (ud.cape) {
-          ud.cape.rotation.x = (isMoving ? 0.30 : 0.07) + Math.sin(tSec * (isMoving ? 14 : 3.0)) * (isMoving ? 0.12 : 0.04);
+          ud.cape.rotation.x = !Run.active
+            ? 0.08
+            : ((isMoving ? 0.30 : 0.07) + Math.sin(tSec * (isMoving ? 14 : 2.6)) * (isMoving ? 0.12 : 0.03));
         }
         if (ud.haloRing) {
-          ud.haloRing.rotation.z = tSec * 1.4;
+          ud.haloRing.rotation.z = Run.active ? (tSec * 1.2) : 0;
         }
 
         const [bxL, byL, bzL] = ud.baseL;
@@ -10746,11 +10750,14 @@
             focusZ = p.wy + offZ;
           }
         }
-        const shakeX = (Run.shake > 0 ? (Math.random() - 0.5) * Run.shake * 1.1 : 0) + Run.camKickX;
-        const shakeY = (Run.shake > 0 ? (Math.random() - 0.5) * Run.shake * 0.8 : 0);
-        const shakeZ = (Run.shake > 0 ? (Math.random() - 0.5) * Run.shake * 1.1 : 0) + Run.camKickY;
+        if (!Run.active) {
+          Run.shake = 0; Run.camKickX = 0; Run.camKickY = 0; Run.fovPunch = 0;
+        }
+        const shakeX = Run.active ? ((Run.shake > 0 ? (Math.random() - 0.5) * Run.shake * 1.1 : 0) + Run.camKickX) : 0;
+        const shakeY = Run.active ? (Run.shake > 0 ? (Math.random() - 0.5) * Run.shake * 0.8 : 0) : 0;
+        const shakeZ = Run.active ? ((Run.shake > 0 ? (Math.random() - 0.5) * Run.shake * 1.1 : 0) + Run.camKickY) : 0;
 
-        const desCamX = focusX + (Run.active ? shakeX : Math.sin(tSec * 0.38) * 14);
+        const desCamX = focusX + shakeX;
         const desCamY = (Run.active ? preset.height : 58) + shakeY;
         const desCamZ = focusZ + (Run.active ? preset.dist : 126) + shakeZ;
 
@@ -10777,8 +10784,11 @@
         this.dirLight.target.position.set(focusX, 0, focusZ);
         if (this.skyGroup) this.skyGroup.position.set(focusX, 0, focusZ);
         if (this.dustPoints) {
-          this.dustPoints.position.set(focusX, Math.sin(tSec * 0.9) * 5, focusZ);
-          this.dustPoints.rotation.y = tSec * 0.07;
+          this.dustPoints.visible = !!Run.active;
+          if (Run.active) {
+            this.dustPoints.position.set(focusX, Math.sin(tSec * 0.9) * 5, focusZ);
+            this.dustPoints.rotation.y = tSec * 0.07;
+          }
         }
 
         this.groundMesh.position.set(focusX, 0, focusZ);
@@ -10850,21 +10860,17 @@
           this.altarGroup.visible = true;
           this.altarGroup.position.set(focusX, 0, focusZ);
           const aud = this.altarGroup.userData;
-          if (aud.ring) aud.ring.rotation.z = tSec * 1.1;
-          if (aud.innerSeal) aud.innerSeal.rotation.z = -tSec * 0.7;
-          if (aud.bhOuter) aud.bhOuter.rotation.z = tSec * 0.45;
-          if (aud.bhInner) aud.bhInner.rotation.z = -tSec * 0.85;
-          if (aud.lobbyFlames) {
-            for (let f = 0; f < aud.lobbyFlames.length; f++) {
-              aud.lobbyFlames[f].rotation.y = tSec * 4.2 + f;
-            }
-          }
+          // Ultra-calm, slow ambient sanctuary glow (zero dizzying rapid spin!)
+          if (aud.ring) aud.ring.rotation.z = tSec * 0.10;
+          if (aud.innerSeal) aud.innerSeal.rotation.z = -tSec * 0.06;
+          if (aud.bhOuter) aud.bhOuter.rotation.z = tSec * 0.05;
+          if (aud.bhInner) aud.bhInner.rotation.z = -tSec * 0.08;
 
           this.heroGroup.visible = true;
           this.heroGroup.position.set(focusX, 8.35, focusZ);
           if (activeHero) {
             activeHero.scale.setScalar(0.86);
-            activeHero.rotation.set(0, (lobbyShowBackPose ? Math.PI : 0) + Math.sin(tSec * 0.75) * 0.36, 0);
+            activeHero.rotation.set(0, lobbyShowBackPose ? Math.PI : 0, 0);
             this.animateChibiHeroModel(cid, activeHero, tSec, false, 0, 1, 0, false);
           }
           this.heroRingMesh.scale.set(17.5, 17.5, 1);
